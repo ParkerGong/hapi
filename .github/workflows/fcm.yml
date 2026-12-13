@@ -1,0 +1,61 @@
+name: Personal Android FCM
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: github.repository == 'ParkerGong/hapi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: tiann/hapi
+          ref: 12f090e00f937ff0e7860ad85b97273e20645bae
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Configure Android client
+        env:
+          CLIENT: ${{ secrets.HAPI_FCM_CLIENT_B64 }}
+        run: |
+          umask 077
+          printf '%s' "$CLIENT" | base64 -d > android/app/google-services.json
+          jq -e '.client[].client_info.android_client_info.package_name == "run.hapi.companion"' android/app/google-services.json >/dev/null
+      - name: Assemble unsigned release from HAPI v0.37.3
+        working-directory: android
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 12f090e00f937ff0e7860ad85b97273e20645bae
+          ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release-unsigned.apk ../dist/HAPI-0.37.3-unsigned.apk
+          cd ../dist
+          apk=HAPI-0.37.3-unsigned.apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/aapt" dump badging "$apk" > manifest.txt
+          grep "^package: name='run.hapi.companion'" manifest.txt
+          "$tools/zipalign" -c 4 "$apk"
+          sha256sum "$apk" > SHA256SUMS
+          cat SHA256SUMS
+      - name: Protect private build
+        env:
+          BUILD_PASSWORD: ${{ secrets.HAPI_FCM_BUILD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$BUILD_PASSWORD"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in dist/HAPI-0.37.3-unsigned.apk -out dist/app.enc -pass env:BUILD_PASSWORD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HAPI-0.37.3-unsigned
+          path: |
+            dist/app.enc
+            dist/manifest.txt
+            dist/SHA256SUMS
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
