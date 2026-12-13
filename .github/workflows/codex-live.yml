@@ -25,6 +25,8 @@ jobs:
           sed -i '/mavenCentral()/i\        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }' android/settings.gradle.kts
           cd android/app/src/main
           sed -i '/android.permission.POST_NOTIFICATIONS"/a\    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />' AndroidManifest.xml
+          sed -i '/<\/application>/i\        <activity android:name="app.hapi.companion.fcm.LiveDiagnostics" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar" />' AndroidManifest.xml
+          grep -q LiveDiagnostics AndroidManifest.xml
           cd kotlin/app/hapi/companion/fcm
           sed -i '/val graph = appGraph/a\        message.data["codex_live_v1"]?.let { packet -> runCatching { CodexActivity.receive(this, graph.pushIdentityManager.existingKey(), packet) }; return }' HapiFirebaseMessagingService.kt
           grep -q CodexActivity.receive HapiFirebaseMessagingService.kt
@@ -49,7 +51,7 @@ jobs:
           import javax.crypto.spec.SecretKeySpec
 
           internal object CodexActivity {
-              private const val channel = "codex_activity_v1"
+              private const val channel = "codex_status_live2"
               private const val tag = "codex_live"
               @SuppressLint("MissingPermission")
               @Synchronized
@@ -59,12 +61,12 @@ jobs:
                       val b = Base64.getDecoder().decode(packet)
                       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                       cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128,b,0,12))
-                      cipher.updateAAD(channel.toByteArray())
+                      cipher.updateAAD("codex_activity_v1".toByteArray())
                       String(cipher.doFinal(b,12,b.size-12),Charsets.UTF_8).split(",").map { it.toLong() }
                   }.getOrNull() ?: return
                   if (fields.size != 6 || fields.drop(1).any { it !in 0L..99999L }) return
                   val stamp = fields[0]
-                  val prefs = ctx.getSharedPreferences(channel, Context.MODE_PRIVATE)
+                  val prefs = ctx.getSharedPreferences("codex_activity_v1", Context.MODE_PRIVATE)
                   val now = System.currentTimeMillis()
                   if (stamp !in (now-150000L)..(now+60000L) || stamp <= prefs.getLong("ts",0L)) return
                   val n = ctx.getSystemService(NotificationManager::class.java) ?: return
@@ -74,7 +76,8 @@ jobs:
                   val stale = fields[5] != 0L
                   if (!stale && running+pending == 0L) { n.cancel(tag,1); return }
                   if (!n.areNotificationsEnabled()) return
-                  n.createNotificationChannel(NotificationChannel(channel,"Codex 任务动态",NotificationManager.IMPORTANCE_DEFAULT).apply {
+                  if (n.getNotificationChannel("codex_activity_v1")?.importance == NotificationManager.IMPORTANCE_NONE) return
+                  n.createNotificationChannel(NotificationChannel(channel,"Codex 实时动态",NotificationManager.IMPORTANCE_HIGH).apply {
                       setSound(null,null)
                       enableVibration(false)
                   })
@@ -91,16 +94,61 @@ jobs:
                   val open = PendingIntent.getActivity(ctx, 83921, Intent(ctx,MainActivity::class.java)
                       .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  val diagnostics = PendingIntent.getActivity(ctx,83922,Intent(ctx,LiveDiagnostics::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                   val builder = Notification.Builder(ctx,channel)
+                      .setStyle(Notification.BigTextStyle().bigText(detail))
+                      .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(ctx,R.drawable.ic_stat_hapi),
+                          "流体云诊断",diagnostics).build())
                       .setSmallIcon(R.drawable.ic_stat_hapi).setContentTitle("Codex · $headline")
                       .setContentText(detail).setContentIntent(open).setOngoing(true)
                       .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
-                      .setWhen(stamp).setShowWhen(true).setTimeoutAfter(if(stale) 90000L else 360000L)
+                      .setWhen(stamp).setShowWhen(false).setTimeoutAfter(if(stale) 90000L else 360000L)
                   if (Build.VERSION.SDK_INT >= 36 && !stale) {
                       builder.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing",true) })
-                      builder.setShortCriticalText(if (pending > 0L) "$pending 待办" else "$running 运行")
+                      builder.setShortCriticalText(if (pending > 0L) "${pending}待办" else "${running}运行")
                   }
                   n.notify(tag,1,builder.build())
+              }
+          }
+
+          class LiveDiagnostics : android.app.Activity() {
+              private fun check(target: Any?, method: String): String {
+                  if (target == null) return "无活动通知"
+                  return runCatching {
+                      if (target.javaClass.getMethod(method).invoke(target) == true) "是" else "否"
+                  }.getOrDefault("系统未提供")
+              }
+              private fun settings(action: String) = Intent(action)
+                  .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                  .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, "codex_status_live2")
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val manager = getSystemService(NotificationManager::class.java) ?: run { finish(); return }
+                  val notification = manager.activeNotifications.firstOrNull { it.tag == "codex_live" && it.id == 1 }?.notification
+                  val promoted = when {
+                      notification == null -> "无活动通知"
+                      (notification.flags and 0x00040000) != 0 -> "是"
+                      else -> "否"
+                  }
+                  val info = listOf(
+                      "Android API " + Build.VERSION.SDK_INT,
+                      "系统允许提升  " + check(manager,"canPostPromotedNotifications"),
+                      "已请求提升  " + (notification?.extras?.getBoolean("android.requestPromotedOngoing") ?: false),
+                      "符合提升条件  " + check(notification,"hasPromotableCharacteristics"),
+                      "系统已提升  " + promoted,
+                      "渠道重要性  " + (manager.getNotificationChannel("codex_status_live2")?.importance ?: 0),
+                      "仅本机检查，不上传诊断结果。"
+                  ).joinToString("\n")
+                  android.app.AlertDialog.Builder(this).setTitle("Codex 流体云诊断").setMessage(info)
+                      .setPositiveButton("提升权限") { _,_ ->
+                          runCatching { startActivity(settings("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS")) }
+                              .onFailure { runCatching { startActivity(settings(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)) } }
+                      }
+                      .setNeutralButton("通知渠道") { _,_ ->
+                          runCatching { startActivity(settings(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)) }
+                      }.setNegativeButton("关闭",null).setOnDismissListener { finish() }.show()
               }
           }
           KOTLIN
@@ -116,7 +164,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 12f090e00f937ff0e7860ad85b97273e20645bae
-          ./gradlew --no-daemon --max-workers=2 -PhapiVersionName=0.37.3-live1 :app:assembleRelease
+          ./gradlew --no-daemon --max-workers=2 -PhapiVersionName=0.37.3-live2 :app:assembleRelease
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release-unsigned.apk ../dist/HAPI-0.37.3-unsigned.apk
           cd ../dist
