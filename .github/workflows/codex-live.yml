@@ -27,7 +27,7 @@ jobs:
           cd kotlin/app/hapi/companion/fcm
           sed -i '/val graph = appGraph/a\        message.data["codex_live_v1"]?.let { packet -> runCatching { CodexActivity.receive(this, graph.pushIdentityManager.existingKey(), packet) }; return }' HapiFirebaseMessagingService.kt
           grep -q CodexActivity.receive HapiFirebaseMessagingService.kt
-          grep -q POST_PROMOTED AndroidManifest.xml
+          grep -q POST_PROMOTED "$GITHUB_WORKSPACE/android/app/src/main/AndroidManifest.xml"
           cat > CodexActivity.kt <<'KOTLIN'
           package app.hapi.companion.fcm
 
