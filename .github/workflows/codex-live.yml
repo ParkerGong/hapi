@@ -97,7 +97,7 @@ jobs:
                       .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
                       .setWhen(stamp).setShowWhen(true).setTimeoutAfter(if(stale) 90000L else 360000L)
                   if (Build.VERSION.SDK_INT >= 36 && !stale) {
-                      builder.addExtras(Bundle().apply { putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING,true) })
+                      builder.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing",true) })
                       builder.setShortCriticalText(if (pending > 0L) "$pending 待办" else "$running 运行")
                   }
                   n.notify(tag,1,builder.build())
