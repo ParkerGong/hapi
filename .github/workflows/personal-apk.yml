@@ -1,0 +1,44 @@
+name: Personal Android APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: github.repository == 'ParkerGong/hapi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tiann/hapi
+          ref: 12f090e00f937ff0e7860ad85b97273e20645bae
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Assemble unsigned release from HAPI v0.37.3
+        working-directory: android
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 12f090e00f937ff0e7860ad85b97273e20645bae
+          ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release-unsigned.apk ../dist/HAPI-0.37.3-unsigned.apk
+          cd ../dist
+          apk=HAPI-0.37.3-unsigned.apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/aapt" dump badging "$apk" > manifest.txt
+          grep "^package: name='run.hapi.companion'" manifest.txt
+          "$tools/zipalign" -c 4 "$apk"
+          sha256sum "$apk" > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HAPI-0.37.3-unsigned
+          path: dist/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
