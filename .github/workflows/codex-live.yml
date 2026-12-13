@@ -22,6 +22,7 @@ jobs:
       - name: Apply Codex activity patch
         run: |
           set -eu
+          sed -i '/mavenCentral()/i\        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }' android/settings.gradle.kts
           cd android/app/src/main
           sed -i '/android.permission.POST_NOTIFICATIONS"/a\    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />' AndroidManifest.xml
           cd kotlin/app/hapi/companion/fcm
